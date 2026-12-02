@@ -33,19 +33,15 @@ The task list uses a 30-second Redis cache with separate entries per user and qu
 
 Task reminders are persisted in BullMQ on Redis and sent to the task owner's email when the selected due date and time arrives. Changing a due date reschedules the job; completing or deleting a task cancels its pending reminder. Delivery failures retry three times with exponential backoff, then appear at `/dashboard/admin/reminders` for an administrator to review or retry.
 
-Add these settings to `backend/.env` to enable SMTP delivery and the restricted failed-reminder view:
+Add these settings to `backend/.env` to enable reminder delivery through the Resend HTTPS API and the restricted failed-reminder view:
 
 ```dotenv
-SMTP_HOST=smtp.example.com
-SMTP_PORT=587
-SMTP_SECURE=false
-SMTP_USER=your-smtp-user
-SMTP_PASSWORD=your-smtp-password
-SMTP_FROM=taskflow@example.com
+RESEND_API_KEY=re_your_resend_api_key
+RESEND_FROM=TaskFlow <reminders@your-verified-domain.com>
 TASKFLOW_ADMIN_USER_IDS=your-mongodb-user-id
 ```
 
-`TASKFLOW_ADMIN_USER_IDS` accepts comma-separated MongoDB user IDs. The API denies access to the failed-reminder endpoints when the requester is not on this allowlist. Without SMTP settings, the reminder job retries and then enters the dead-letter queue; the rest of the API can still start.
+`RESEND_API_KEY` is used only by the backend and must never be exposed to the browser. `RESEND_FROM` must use an address on a sender domain verified with Resend. `TASKFLOW_ADMIN_USER_IDS` accepts comma-separated MongoDB user IDs. The API denies access to the failed-reminder endpoints when the requester is not on this allowlist. Without Resend settings, the reminder job retries and then enters the dead-letter queue; the rest of the API can still start.
 
 ### Task attachments
 
@@ -174,7 +170,7 @@ GitHub Actions runs frontend lint/typecheck/build, backend lint/build/unit/e2e c
 
 The repository-root `render.yaml` defines the frontend, Dockerized API, and private Redis-compatible Key Value service in Singapore. After this file is merged to `main`, create a Render Blueprint from the repository and use the free plans for a demo. Render deploys new commits after the GitHub checks pass. The blueprint generates JWT secrets and asks for MongoDB Atlas, Google OAuth, admin user IDs, and S3-compatible storage settings. It derives the frontend/API URLs from Render's service URLs; add the resulting API callback URL (`https://<api-service>.onrender.com/api/auth/google/callback`) to the Google OAuth client's authorized redirect URIs.
 
-Render's free services are for testing and demos, not production: web services sleep when idle, free Key Value data is lost when it restarts, and free web services cannot send outbound SMTP on ports 465 or 587. Due-date reminder email will not work through Gmail SMTP on the free plan. For production, use paid services with persistent Key Value storage and an email provider/plan that permits delivery. Do not put local `.env` secrets in `render.yaml` or Git.
+Render's free services are for testing and demos, not production: web services sleep when idle and free Key Value data is lost when it restarts. Free web services cannot send outbound SMTP on ports 25, 465, or 587, so reminders use the Resend HTTPS API over port 443 instead. Email delivery still depends on Resend account limits and sender-domain verification. For production, use paid services with persistent Key Value storage. Do not put local `.env` secrets in `render.yaml` or Git.
 
 ## Project setup
 
