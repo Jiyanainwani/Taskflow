@@ -1,51 +1,53 @@
 import { Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import nodemailer, { type Transporter } from 'nodemailer';
 
 @Injectable()
 export class TaskReminderEmailService {
+  private transporter?: Transporter;
+
   constructor(private readonly configService: ConfigService) {}
 
   async sendReminder(input: {
-    taskId: string;
     email: string;
     name: string;
     title: string;
     dueAt: Date;
   }) {
-    const apiKey = this.configService.get<string>('RESEND_API_KEY');
-    const from = this.configService.get<string>('RESEND_FROM');
-    if (!apiKey || !from) {
-      throw new Error(
-        'RESEND_API_KEY and RESEND_FROM must be configured to send reminders',
-      );
-    }
-
+    const transporter = this.getTransporter();
     const dueAt = input.dueAt.toLocaleString('en-US', {
       dateStyle: 'medium',
       timeStyle: 'short',
       timeZone: 'UTC',
     });
-    const response = await fetch('https://api.resend.com/emails', {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        'Content-Type': 'application/json',
-        'Idempotency-Key': `taskflow-reminder/${input.taskId}/${input.dueAt.getTime()}`,
-      },
-      body: JSON.stringify({
-        from,
-        to: [input.email],
-        subject: `Task due: ${input.title}`,
-        text: `Hi ${input.name},\n\nYour TaskFlow task "${input.title}" is due at ${dueAt} UTC.\n\nOpen TaskFlow to review it.`,
-      }),
-      signal: AbortSignal.timeout(10_000),
-    });
 
-    if (!response.ok) {
-      const details = (await response.text()).slice(0, 500);
+    await transporter.sendMail({
+      from: this.configService.getOrThrow<string>('SMTP_FROM'),
+      to: input.email,
+      subject: `Task due: ${input.title}`,
+      text: `Hi ${input.name},\n\nYour TaskFlow task "${input.title}" is due at ${dueAt} UTC.\n\nOpen TaskFlow to review it.`,
+    });
+  }
+
+  private getTransporter() {
+    if (this.transporter) return this.transporter;
+
+    const host = this.configService.get<string>('SMTP_HOST');
+    const from = this.configService.get<string>('SMTP_FROM');
+    if (!host || !from) {
       throw new Error(
-        `Resend email API returned ${response.status}${details ? `: ${details}` : ''}`,
+        'SMTP_HOST and SMTP_FROM must be configured to send reminders',
       );
     }
+
+    const user = this.configService.get<string>('SMTP_USER');
+    const password = this.configService.get<string>('SMTP_PASSWORD');
+    this.transporter = nodemailer.createTransport({
+      host,
+      port: this.configService.get<number>('SMTP_PORT', 587),
+      secure: this.configService.get<boolean>('SMTP_SECURE', false),
+      ...(user && password ? { auth: { user, pass: password } } : {}),
+    });
+    return this.transporter;
   }
 }

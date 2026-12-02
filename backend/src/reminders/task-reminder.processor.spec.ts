@@ -53,7 +53,6 @@ describe('TaskReminderProcessor', () => {
     expect(taskModel.findById).toHaveBeenCalledWith(taskId.toString());
     expect(userModel.findById).toHaveBeenCalledWith(ownerId);
     expect(emailService.sendReminder).toHaveBeenCalledWith({
-      taskId: taskId.toString(),
       email: 'jiya@example.com',
       name: 'Jiya',
       title: 'Ship the release',
@@ -89,13 +88,13 @@ describe('TaskReminderProcessor', () => {
     expect(userModel.findById).not.toHaveBeenCalled();
   });
 
-  it('lets email API errors reject so BullMQ can retry the job', async () => {
-    emailService.sendReminder.mockRejectedValue(new Error('Email API unavailable'));
+  it('lets SMTP errors reject so BullMQ can retry the job', async () => {
+    emailService.sendReminder.mockRejectedValue(new Error('SMTP unavailable'));
 
     await expect(
       processor.process({
         data: { taskId: taskId.toString(), dueAt: dueDate.toISOString() },
       } as never),
-    ).rejects.toThrow('Email API unavailable');
+    ).rejects.toThrow('SMTP unavailable');
   });
 });

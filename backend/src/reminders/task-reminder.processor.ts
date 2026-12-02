@@ -40,7 +40,6 @@ export class TaskReminderProcessor {
     if (!owner) throw new Error('Task owner was not found');
 
     await this.emailService.sendReminder({
-      taskId: job.data.taskId,
       email: owner.email,
       name: owner.name,
       title: task.title,
