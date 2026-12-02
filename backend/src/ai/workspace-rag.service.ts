@@ -35,6 +35,7 @@ export class WorkspaceRagService {
 
     await this.aiService.consumeQuota(userId);
     const startedAt = Date.now();
+    let stage: 'retrieval' | 'answer-generation' = 'retrieval';
     try {
       const previousQuestions = (dto.previousQuestions ?? [])
         .slice(-3)
@@ -46,6 +47,7 @@ export class WorkspaceRagService {
         return { answer: NO_EVIDENCE_ANSWER, citations: [] };
       }
 
+      stage = 'answer-generation';
       const result = await this.model.answerWorkspace(
         question,
         previousQuestions,
@@ -102,11 +104,24 @@ export class WorkspaceRagService {
       if (error instanceof BadRequestException || error instanceof ServiceUnavailableException) {
         throw error;
       }
+      const providerError =
+        error && typeof error === 'object'
+          ? (error as { statusCode?: unknown; isRetryable?: unknown })
+          : undefined;
       this.pinoLogger.error(
         {
           userId,
           feature: 'workspace-rag',
+          stage,
           errorName: error instanceof Error ? error.name : 'UnknownError',
+          providerStatusCode:
+            typeof providerError?.statusCode === 'number'
+              ? providerError.statusCode
+              : undefined,
+          providerRetryable:
+            typeof providerError?.isRetryable === 'boolean'
+              ? providerError.isRetryable
+              : undefined,
           durationMs: Date.now() - startedAt,
         },
         'AI workspace answer failed',
