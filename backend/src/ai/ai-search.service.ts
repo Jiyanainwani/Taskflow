@@ -250,10 +250,14 @@ export class AiSearchService {
     }
 
     const sources: SearchSource[] = tasks.map((task) => {
+      const dueDate = task.dueDate ? new Date(task.dueDate) : null;
+      const dueDateText = dueDate && Number.isFinite(dueDate.getTime())
+        ? dueDate.toISOString()
+        : 'not set';
       const text = [
         `Task: ${task.title}`,
         `Description: ${task.description || '(none)'}`,
-        `Status: ${task.status}; priority: ${task.priority}; due: ${task.dueDate?.toISOString() ?? 'not set'}`,
+        `Status: ${task.status}; priority: ${task.priority}; due: ${dueDateText}`,
       ].join('\n').slice(0, 4000);
       return this.toSource(
         `task:${task._id.toString()}`,
