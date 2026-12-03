@@ -2,6 +2,7 @@ import { createGoogle } from '@ai-sdk/google';
 import {
   generateText,
   NoObjectGeneratedError,
+  NoOutputGeneratedError,
   embed,
   embedMany,
   streamText,
@@ -123,6 +124,7 @@ export class GeminiAiModel {
     } catch (error) {
       if (
         NoObjectGeneratedError.isInstance(error) ||
+        NoOutputGeneratedError.isInstance(error) ||
         TypeValidationError.isInstance(error)
       ) {
         throw new InvalidMagicOutputError();

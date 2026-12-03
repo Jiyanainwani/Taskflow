@@ -14,7 +14,11 @@ import { PinoLogger } from 'nestjs-pino';
 import type { Response } from 'express';
 import type { Redis } from 'ioredis';
 import { ZodError } from 'zod';
-import { NoObjectGeneratedError, TypeValidationError } from 'ai';
+import {
+  NoObjectGeneratedError,
+  NoOutputGeneratedError,
+  TypeValidationError,
+} from 'ai';
 
 import { REDIS_CLIENT } from '../cache/redis.constants.js';
 import { InvalidMagicOutputError, GeminiAiModel } from './gemini-ai-model.js';
@@ -257,6 +261,7 @@ export class AiService {
           error instanceof InvalidMagicOutputError ||
           error instanceof ZodError ||
           NoObjectGeneratedError.isInstance(error) ||
+          NoOutputGeneratedError.isInstance(error) ||
           TypeValidationError.isInstance(error);
 
         if (invalidOutput && attempt === 0) continue;
