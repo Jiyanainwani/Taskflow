@@ -250,7 +250,12 @@ export class AiSearchService {
     }
 
     const sources: SearchSource[] = tasks.map((task) => {
-      const dueDate = task.dueDate ? new Date(task.dueDate) : null;
+      const dueDateValue = task.dueDate as Date | string | null;
+      const dueDate = typeof dueDateValue === 'string'
+        ? new Date(dueDateValue)
+        : dueDateValue
+          ? new Date(dueDateValue.getTime())
+          : null;
       const dueDateText = dueDate && Number.isFinite(dueDate.getTime())
         ? dueDate.toISOString()
         : 'not set';

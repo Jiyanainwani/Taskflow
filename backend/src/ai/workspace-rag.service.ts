@@ -1,5 +1,6 @@
 import {
   BadRequestException,
+  HttpException,
   Injectable,
   ServiceUnavailableException,
 } from '@nestjs/common';
@@ -33,7 +34,6 @@ export class WorkspaceRagService {
       );
     }
 
-    await this.aiService.consumeQuota(userId);
     const startedAt = Date.now();
     let stage: 'retrieval' | 'answer-generation' = 'retrieval';
     try {
@@ -48,6 +48,7 @@ export class WorkspaceRagService {
       }
 
       stage = 'answer-generation';
+      await this.aiService.consumeQuota(userId);
       const result = await this.model.answerWorkspace(
         question,
         previousQuestions,
@@ -101,7 +102,7 @@ export class WorkspaceRagService {
 
       return { answer, citations };
     } catch (error) {
-      if (error instanceof BadRequestException || error instanceof ServiceUnavailableException) {
+      if (error instanceof HttpException) {
         throw error;
       }
       const providerError =
