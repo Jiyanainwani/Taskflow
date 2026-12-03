@@ -35,6 +35,8 @@ export class InvalidMagicOutputError extends Error {
   }
 }
 
+export const GEMINI_EMBEDDING_DIMENSIONS = 768;
+
 export type MagicAddModelResult = {
   tasks: Array<{
     title: string;
@@ -333,7 +335,7 @@ export class GeminiAiModel {
       abortSignal: AbortSignal.timeout(
         this.configService.get<number>('AI_GENERATION_TIMEOUT_MS') ?? 15_000,
       ),
-      providerOptions: { google: { outputDimensionality: 768, taskType: 'RETRIEVAL_QUERY' } },
+      providerOptions: { google: { outputDimensionality: GEMINI_EMBEDDING_DIMENSIONS, taskType: 'RETRIEVAL_QUERY' } },
     });
     return {
       embedding: result.embedding,
@@ -360,7 +362,7 @@ export class GeminiAiModel {
       abortSignal: AbortSignal.timeout(
         this.configService.get<number>('AI_GENERATION_TIMEOUT_MS') ?? 15_000,
       ),
-      providerOptions: { google: { outputDimensionality: 768, taskType: 'RETRIEVAL_DOCUMENT' } },
+      providerOptions: { google: { outputDimensionality: GEMINI_EMBEDDING_DIMENSIONS, taskType: 'RETRIEVAL_DOCUMENT' } },
     });
     return {
       embeddings: result.embeddings,

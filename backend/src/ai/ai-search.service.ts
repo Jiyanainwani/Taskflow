@@ -20,7 +20,11 @@ import {
   AiSearchDocumentDocument,
 } from './schemas/ai-search-document.schema.js';
 import { AiService } from './ai.service.js';
-import { GeminiAiModel } from './gemini-ai-model.js';
+import {
+  GEMINI_EMBEDDING_DIMENSIONS,
+  GeminiAiModel,
+} from './gemini-ai-model.js';
+import { toIsoDate } from './date-value.js';
 import { chunkWorkspaceText, rerankCandidates } from './workspace-retrieval.js';
 
 const MAX_TASKS = 100;
@@ -81,9 +85,10 @@ export class AiSearchService {
       throw new ServiceUnavailableException('AI features are not configured. Please ask an administrator.');
     }
 
-    await this.aiService.consumeQuota(userId);
+    let quotaDate: string | undefined;
     const startedAt = Date.now();
     try {
+      quotaDate = (await this.aiService.consumeQuota(userId)).date;
       const sources = await this.getAccessibleSources(userId);
       const chunks = this.chunkSources(sources);
       const indexed = await this.syncEmbeddings(chunks, userId);
@@ -113,6 +118,9 @@ export class AiSearchService {
       const sourceByKey = new Map(sources.map((source) => [source.sourceKey, source]));
       const chunkByKey = new Map(chunks.map((source) => [source.sourceKey, source]));
       const candidates = documents
+        .filter((document) => Array.isArray(document.embedding) &&
+          document.embedding.length === embeddedQuery.embedding.length &&
+          document.embedding.every(Number.isFinite))
         .map((document) => ({
           source: sourceByKey.get(document.baseSourceKey),
           chunk: chunkByKey.get(document.sourceKey),
@@ -162,6 +170,7 @@ export class AiSearchService {
       );
       return payload;
     } catch (error) {
+      if (quotaDate) await this.aiService.refundQuota(userId, quotaDate);
       if (error instanceof BadRequestException || error instanceof ServiceUnavailableException) throw error;
       this.pinoLogger.error(
         {
@@ -250,15 +259,7 @@ export class AiSearchService {
     }
 
     const sources: SearchSource[] = tasks.map((task) => {
-      const dueDateValue = task.dueDate as Date | string | null;
-      const dueDate = typeof dueDateValue === 'string'
-        ? new Date(dueDateValue)
-        : dueDateValue
-          ? new Date(dueDateValue.getTime())
-          : null;
-      const dueDateText = dueDate && Number.isFinite(dueDate.getTime())
-        ? dueDate.toISOString()
-        : 'not set';
+      const dueDateText = toIsoDate(task.dueDate) ?? 'not set';
       const text = [
         `Task: ${task.title}`,
         `Description: ${task.description || '(none)'}`,
@@ -344,11 +345,17 @@ export class AiSearchService {
     if (sources.length === 0) return { count: 0, tokens: 0 };
     const records = await this.searchDocumentModel
       .find({ sourceKey: { $in: sources.map((source) => source.sourceKey) } })
-      .select('sourceKey contentHash')
+      .select('sourceKey contentHash embedding')
       .lean()
       .exec();
-    const hashes = new Map(records.map((record) => [record.sourceKey, record.contentHash]));
-    const changed = sources.filter((source) => hashes.get(source.sourceKey) !== source.contentHash);
+    const recordsByKey = new Map(records.map((record) => [record.sourceKey, record]));
+    const changed = sources.filter((source) => {
+      const existing = recordsByKey.get(source.sourceKey);
+      return existing?.contentHash !== source.contentHash ||
+        !Array.isArray(existing.embedding) ||
+        existing.embedding.length !== GEMINI_EMBEDDING_DIMENSIONS ||
+        !existing.embedding.every(Number.isFinite);
+    });
     const activeSourceKeys = sources.map((source) => source.sourceKey);
     await this.searchDocumentModel.deleteMany({
       baseSourceKey: { $in: [...new Set(sources.map((source) => source.baseSourceKey))] },

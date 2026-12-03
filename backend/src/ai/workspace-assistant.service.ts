@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import {
   BadRequestException,
   ConflictException,
+  HttpException,
   Inject,
   Injectable,
   NotFoundException,
@@ -13,6 +14,7 @@ import type { Redis } from 'ioredis';
 import { REDIS_CLIENT } from '../cache/redis.constants.js';
 import { TasksService } from '../tasks/tasks.service.js';
 import { AiService } from './ai.service.js';
+import { toIsoDate } from './date-value.js';
 import { ConfirmWorkspaceActionDto, WorkspaceAssistantDto } from './dto/workspace-assistant.dto.js';
 import { GeminiAiModel } from './gemini-ai-model.js';
 import {
@@ -47,9 +49,10 @@ export class WorkspaceAssistantService {
       throw new ServiceUnavailableException('AI features are not configured. Please ask an administrator.');
     }
 
-    await this.aiService.consumeQuota(userId);
     const startedAt = Date.now();
+    let quotaDate: string | undefined;
     try {
+      quotaDate = (await this.aiService.consumeQuota(userId)).date;
       const result = await this.model.runWorkspaceAssistant(
         question,
         async ({ query, status, priority, limit }) => {
@@ -64,7 +67,7 @@ export class WorkspaceAssistantService {
               description: task.description,
               status: task.status,
               priority: task.priority,
-              dueDate: task.dueDate?.toISOString() ?? null,
+              dueDate: toIsoDate(task.dueDate),
             }));
         },
       );
@@ -96,7 +99,8 @@ export class WorkspaceAssistantService {
         pendingAction,
       };
     } catch (error) {
-      if (error instanceof BadRequestException || error instanceof ServiceUnavailableException) throw error;
+      if (quotaDate) await this.aiService.refundQuota(userId, quotaDate);
+      if (error instanceof HttpException) throw error;
       this.pinoLogger.error(
         {
           userId,

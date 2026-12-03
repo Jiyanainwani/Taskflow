@@ -43,6 +43,17 @@ end
 return count
 `;
 
+const REFUND_QUOTA_SCRIPT = `
+local count = redis.call('GET', KEYS[1])
+if not count then return 0 end
+local remaining = redis.call('DECR', KEYS[1])
+if remaining <= 0 then
+  redis.call('DEL', KEYS[1])
+  return 0
+end
+return remaining
+`;
+
 export type MagicAddResult = {
   tasks: MagicTaskDraft[];
   cached: boolean;
@@ -67,9 +78,9 @@ export class AiService {
       );
     }
 
-    const quota = await this.consumeQuota(userId);
     const cacheKey = this.cacheKey(userId, notes);
     const cached = await this.readCache(cacheKey);
+    const quota = await this.consumeQuota(userId);
 
     if (cached) {
       await this.recordCacheHit(userId);
@@ -123,6 +134,7 @@ export class AiService {
         }
 
         if (error instanceof InvalidMagicOutputError || error instanceof ZodError) {
+          await this.refundQuota(userId, quota.date);
           throw new BadGatewayException(
             'I could not structure tasks from those notes. Try simplifying them and try again.',
           );
@@ -157,6 +169,7 @@ export class AiService {
           },
           'AI magic add provider request failed',
         );
+        await this.refundQuota(userId, quota.date);
         throw new ServiceUnavailableException(
           timedOut
             ? 'Task suggestions took too long. Please try again with shorter notes.'
@@ -178,9 +191,15 @@ export class AiService {
       );
     }
 
-    const quota = await this.consumeQuota(userId);
     const cacheKey = this.cacheKey(userId, notes);
     const cached = await this.readCache(cacheKey);
+    const quota = await this.consumeQuota(userId);
+    let quotaRefunded = false;
+    const refundQuota = async () => {
+      if (quotaRefunded) return;
+      quotaRefunded = true;
+      await this.refundQuota(userId, quota.date);
+    };
 
     response.status(200);
     response.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
@@ -210,7 +229,10 @@ export class AiService {
     });
 
     for (let attempt = 0; attempt < 2; attempt += 1) {
-      if (response.destroyed) return;
+      if (response.destroyed) {
+        await refundQuota();
+        return;
+      }
       this.writeStreamEvent(response, { type: 'attempt', attempt: attempt + 1 });
       const attemptStartedAt = Date.now();
       try {
@@ -221,7 +243,10 @@ export class AiService {
         );
         let streamedTaskCount = 0;
         for await (const task of result.elementStream) {
-          if (response.destroyed) return;
+          if (response.destroyed) {
+            await refundQuota();
+            return;
+          }
           streamedTaskCount += 1;
           if (streamedTaskCount > 12) throw new InvalidMagicOutputError();
           this.writeStreamEvent(response, { type: 'task', task });
@@ -256,16 +281,102 @@ export class AiService {
         response.end();
         return;
       } catch (error) {
-        if (abortController.signal.aborted || response.destroyed) return;
-        const invalidOutput =
+        if (abortController.signal.aborted || response.destroyed) {
+          await refundQuota();
+          return;
+        }
+        const invalidStructuredOutput =
           error instanceof InvalidMagicOutputError ||
           error instanceof ZodError ||
           NoObjectGeneratedError.isInstance(error) ||
-          NoOutputGeneratedError.isInstance(error) ||
           TypeValidationError.isInstance(error);
 
-        if (invalidOutput && attempt === 0) continue;
-        if (invalidOutput) {
+        if (NoOutputGeneratedError.isInstance(error) && attempt === 0) {
+          this.writeStreamEvent(response, { type: 'attempt', attempt: 2 });
+          try {
+            const fallback = await this.model.generateMagicTasks(notes, true);
+            const tasks = MagicTasksSchema.parse(fallback.tasks);
+            for (const task of tasks) {
+              if (response.destroyed) {
+                await refundQuota();
+                return;
+              }
+              this.writeStreamEvent(response, { type: 'task', task });
+            }
+            const estimatedCostUsd = this.estimateCost(
+              fallback.inputTokens,
+              fallback.outputTokens,
+            );
+            await this.writeCache(cacheKey, tasks);
+            await this.recordModelUsage(
+              userId,
+              fallback.inputTokens,
+              fallback.outputTokens,
+              estimatedCostUsd,
+            );
+            this.pinoLogger.info(
+              {
+                userId,
+                feature: 'magic-add',
+                model: this.configService.get<string>('AI_TEXT_MODEL') ?? 'gemini-3.5-flash-lite',
+                attempt: 2,
+                mode: 'non-streaming-fallback',
+                inputTokens: fallback.inputTokens,
+                outputTokens: fallback.outputTokens,
+                estimatedCostUsd,
+                durationMs: Date.now() - attemptStartedAt,
+              },
+              'AI magic add fallback completed',
+            );
+            this.writeStreamEvent(response, { type: 'complete', cached: false });
+            response.end();
+            return;
+          } catch (fallbackError) {
+            if (response.destroyed) {
+              await refundQuota();
+              return;
+            }
+            await refundQuota();
+            const invalidFallback =
+              fallbackError instanceof InvalidMagicOutputError ||
+              fallbackError instanceof ZodError ||
+              NoObjectGeneratedError.isInstance(fallbackError) ||
+              NoOutputGeneratedError.isInstance(fallbackError) ||
+              TypeValidationError.isInstance(fallbackError);
+            if (!invalidFallback) {
+              const fallbackProviderError =
+                fallbackError && typeof fallbackError === 'object'
+                  ? (fallbackError as { statusCode?: unknown })
+                  : undefined;
+              this.pinoLogger.error(
+                {
+                  userId,
+                  feature: 'magic-add',
+                  model: this.configService.get<string>('AI_TEXT_MODEL') ?? 'gemini-3.5-flash-lite',
+                  attempt: 2,
+                  errorName: fallbackError instanceof Error ? fallbackError.name : 'UnknownError',
+                  statusCode: typeof fallbackProviderError?.statusCode === 'number'
+                    ? fallbackProviderError.statusCode
+                    : undefined,
+                  durationMs: Date.now() - attemptStartedAt,
+                },
+                'AI magic add fallback provider request failed',
+              );
+            }
+            this.writeStreamEvent(response, {
+              type: 'error',
+              message: invalidFallback
+                ? 'I could not structure tasks from those notes. Try simplifying them and try again.'
+                : 'Task suggestions are temporarily unavailable. Please try again.',
+            });
+            response.end();
+            return;
+          }
+        }
+
+        if (invalidStructuredOutput && attempt === 0) continue;
+        if (invalidStructuredOutput) {
+          await refundQuota();
           this.writeStreamEvent(response, {
             type: 'error',
             message: 'I could not structure tasks from those notes. Try simplifying them and try again.',
@@ -282,6 +393,7 @@ export class AiService {
           {
             userId,
             feature: 'magic-add',
+            model: this.configService.get<string>('AI_TEXT_MODEL') ?? 'gemini-3.5-flash-lite',
             attempt: attempt + 1,
             errorName: error instanceof Error ? error.name : 'UnknownError',
             statusCode:
@@ -292,6 +404,7 @@ export class AiService {
           },
           'AI magic add stream provider request failed',
         );
+        await refundQuota();
         this.writeStreamEvent(response, {
           type: 'error',
           message:
@@ -325,7 +438,7 @@ export class AiService {
       // The digest can still be generated if the optional cache is unavailable.
     }
 
-    await this.consumeQuota(userId);
+    const quota = await this.consumeQuota(userId);
     response.status(200);
     response.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
     response.setHeader('Cache-Control', 'no-cache, no-transform');
@@ -350,7 +463,10 @@ export class AiService {
     try {
       const result = this.model.streamDailyDigest(tasks, abortController.signal);
       for await (const chunk of result.textStream) {
-        if (response.destroyed) return;
+        if (response.destroyed) {
+          await this.refundQuota(userId, quota.date);
+          return;
+        }
         fullText += chunk;
         this.writeStreamEvent(response, { text: chunk, cached: false });
       }
@@ -384,6 +500,7 @@ export class AiService {
       this.writeStreamEvent(response, { done: true });
       response.end();
     } catch (error) {
+      await this.refundQuota(userId, quota.date);
       this.logger.error('Gemini daily digest generation failed');
       this.pinoLogger.error(
         {
@@ -491,6 +608,18 @@ export class AiService {
       throw new ServiceUnavailableException(
         'AI requests are temporarily unavailable. Please try again.',
       );
+    }
+  }
+
+  async refundQuota(userId: string, date: string) {
+    try {
+      await this.redis.eval(
+        REFUND_QUOTA_SCRIPT,
+        1,
+        this.quotaKey(userId, date),
+      );
+    } catch {
+      this.logger.warn('Unable to refund AI quota after a failed request');
     }
   }
 

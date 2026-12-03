@@ -93,7 +93,7 @@ export function MagicAddForm() {
         setGenerationComplete(true)
         setCacheHit(event.cached)
       }, signal),
-    onSuccess: () => {
+    onSettled: () => {
       void queryClient.invalidateQueries({ queryKey: usageQueryKey })
     },
   })

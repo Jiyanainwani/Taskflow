@@ -27,6 +27,7 @@ import { WorkspaceRagService } from './workspace-rag.service.js';
 import { AskWorkspaceDto } from './dto/ask-workspace.dto.js';
 import { WorkspaceAssistantService } from './workspace-assistant.service.js';
 import { ConfirmWorkspaceActionDto, WorkspaceAssistantDto } from './dto/workspace-assistant.dto.js';
+import { toIsoDate } from './date-value.js';
 
 @ApiTags('AI')
 @ApiBearerAuth()
@@ -91,8 +92,8 @@ export class AiController {
       description: task.description,
       status: task.status,
       priority: task.priority,
-      dueDate: task.dueDate?.toISOString() ?? null,
-      updatedAt: task.updatedAt.toISOString(),
+      dueDate: toIsoDate(task.dueDate),
+      updatedAt: toIsoDate(task.updatedAt),
     }));
     await this.aiService.streamDailyDigest(request.user!.id, tasks, response);
   }
@@ -114,8 +115,8 @@ export class AiController {
       description: task.description,
       status: task.status,
       priority: task.priority,
-      dueDate: task.dueDate?.toISOString() ?? null,
-      updatedAt: task.updatedAt.toISOString(),
+      dueDate: toIsoDate(task.dueDate),
+      updatedAt: toIsoDate(task.updatedAt),
     }, response);
   }
 

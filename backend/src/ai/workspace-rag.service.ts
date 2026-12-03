@@ -36,6 +36,7 @@ export class WorkspaceRagService {
 
     const startedAt = Date.now();
     let stage: 'retrieval' | 'answer-generation' = 'retrieval';
+    let quotaDate: string | undefined;
     try {
       const previousQuestions = (dto.previousQuestions ?? [])
         .slice(-3)
@@ -48,7 +49,7 @@ export class WorkspaceRagService {
       }
 
       stage = 'answer-generation';
-      await this.aiService.consumeQuota(userId);
+      quotaDate = (await this.aiService.consumeQuota(userId)).date;
       const result = await this.model.answerWorkspace(
         question,
         previousQuestions,
@@ -102,6 +103,7 @@ export class WorkspaceRagService {
 
       return { answer, citations };
     } catch (error) {
+      if (quotaDate) await this.aiService.refundQuota(userId, quotaDate);
       if (error instanceof HttpException) {
         throw error;
       }

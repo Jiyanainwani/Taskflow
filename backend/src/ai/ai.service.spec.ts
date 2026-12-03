@@ -2,6 +2,7 @@ import { HttpException, ServiceUnavailableException } from '@nestjs/common';
 import type { ConfigService } from '@nestjs/config';
 import type { PinoLogger } from 'nestjs-pino';
 import type { Redis } from 'ioredis';
+import { NoOutputGeneratedError } from 'ai';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { AiService } from './ai.service.js';
@@ -85,6 +86,16 @@ function makeStreamResponse() {
   return { response, events };
 }
 
+function streamThatThrows(error: unknown): AsyncIterable<never> {
+  return {
+    [Symbol.asyncIterator]: () => ({
+      next: async (): Promise<IteratorResult<never>> => {
+        throw error;
+      },
+    }),
+  };
+}
+
 describe('AiService', () => {
   beforeEach(() => vi.clearAllMocks());
 
@@ -161,6 +172,65 @@ describe('AiService', () => {
       'complete',
     ]);
     expect(events[2]?.attempt).toBe(2);
+  });
+
+  it('falls back to one non-streaming structured retry when Gemini closes the stream without output', async () => {
+    const { service, model, redis } = makeService();
+    const { response, events } = makeStreamResponse();
+    model.streamMagicTasks.mockReturnValue({
+      elementStream: streamThatThrows(new NoOutputGeneratedError()),
+      output: Promise.resolve(validTasks),
+      totalUsage: Promise.resolve({ inputTokens: 0, outputTokens: 0 }),
+    });
+    model.generateMagicTasks.mockResolvedValue({
+      tasks: validTasks,
+      inputTokens: 100,
+      outputTokens: 40,
+    });
+
+    await service.streamMagicTasks(
+      'user-1',
+      { notes: 'Riya will onboard interns.' },
+      response as never,
+    );
+
+    expect(model.streamMagicTasks).toHaveBeenCalledOnce();
+    expect(model.generateMagicTasks).toHaveBeenCalledWith(
+      'Riya will onboard interns.',
+      true,
+    );
+    expect(events.map((event) => event.type)).toEqual([
+      'attempt',
+      'attempt',
+      'task',
+      'complete',
+    ]);
+    expect(response.end).toHaveBeenCalledOnce();
+    expect(redis.eval).toHaveBeenCalledOnce();
+  });
+
+  it('refunds the daily request when streaming and its structured fallback both fail', async () => {
+    const { service, model, redis } = makeService();
+    const { response, events } = makeStreamResponse();
+    model.streamMagicTasks.mockReturnValue({
+      elementStream: streamThatThrows(new NoOutputGeneratedError()),
+      output: Promise.resolve(validTasks),
+      totalUsage: Promise.resolve({ inputTokens: 0, outputTokens: 0 }),
+    });
+    model.generateMagicTasks.mockRejectedValue(new Error('provider unavailable'));
+
+    await service.streamMagicTasks(
+      'user-1',
+      { notes: 'Riya will onboard interns.' },
+      response as never,
+    );
+
+    expect(events.at(-1)).toMatchObject({
+      type: 'error',
+      message: 'Task suggestions are temporarily unavailable. Please try again.',
+    });
+    expect(redis.eval).toHaveBeenCalledTimes(2);
+    expect(response.end).toHaveBeenCalledOnce();
   });
 
   it('retries once after invalid structured output', async () => {
